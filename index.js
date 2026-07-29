@@ -219,7 +219,7 @@ async function connectToWhatsApp() {
     const sock = makeWASocket({
         auth: state,
         logger: logger,
-        printQRInTerminal: false,
+        printQRInTerminal: true,
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -378,18 +378,18 @@ server.listen(3000, () => {
     notificarPainel('sucesso', `🚀 Painel da Farmácia rodando em: ${url}`);
     
     // Comando para abrir o navegador de acordo com o sistema operacional
-    const startCommand = process.platform === 'win32' 
+   /* const startCommand = process.platform === 'win32' 
         ? `start ${url}` 
         : process.platform === 'darwin' 
         ? `open ${url}` 
         : `xdg-open ${url}`;
-
+    
     exec(startCommand, (err) => {
         if (err) {
             console.error('Erro ao tentar abrir o navegador automaticamente:', err);
         }
     });
-
+    */
     connectToWhatsApp();
 });
 
