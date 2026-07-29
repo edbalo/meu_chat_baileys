@@ -1,0 +1,7 @@
+.env
+node_modules/
+auth_info_baileys/
+
+# Ignorar o arquivo/pasta de sessão de testes:
+sessao_teste
+sessao_teste/
