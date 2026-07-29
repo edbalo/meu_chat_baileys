@@ -1,4 +1,3 @@
-
 import makeWASocket, { 
     useMultiFileAuthState, 
     downloadMediaMessage,
@@ -18,27 +17,68 @@ import { dirname, join } from 'path';
 
 import { carregarDadosCompletos } from './excelReader.js';
 import { processarFreteLocalizacao } from './geolocalizacao.js';
-import { exec } from 'child_process';
 
 // Armazena as mensagens acumuladas e os timers por cliente
 const filasMensagens = new Map(); // chatJid -> array de partes
 const timersMensagens = new Map(); // chatJid -> setTimeout ID
 
-// Tempo de espera em milissegundos (ex: 8000 = 8 segundos)
+// Tempo de espera em milissegundos (8 segundos)
 const TEMPO_ESPERA_DEBOUNCE = 8000;
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+const app = express();
+const server = createServer(app);
+const io = new Server(server);
+
+app.use(express.static(join(__dirname, 'public')));
+
+// CONFIGURAÇÃO DE AMBIENTE:
+// true  = Bot só responde você (Mensagens enviadas do seu próprio celular)
+// false = Bot responde apenas CLIENTES (Ignora mensagens que você enviar)
+const MODO_AUTO_TESTE = true; 
+
+const chatsAtivos = new Map();
+const clientesModoHumano = new Set(); 
+let isConnecting = false;
+
+function notificarPainel(tipo, mensagem, detalhes = null) {
+    const hora = new Date().toLocaleTimeString('pt-BR');
+    console.log(`[${hora}] [${tipo.toUpperCase()}] ${mensagem}`);
+    
+    io.emit('novo_log', {
+        horario: hora,
+        tipo: tipo,
+        mensagem: mensagem,
+        detalhes: detalhes
+    });
+}
+
+io.on('connection', (socket) => {
+    notificarPainel('info', '🖥️ Painel da farmácia conectado.');
+
+    socket.on('liberar_bot', (chatJid) => {
+        clientesModoHumano.delete(chatJid);
+        chatsAtivos.delete(chatJid);
+        notificarPainel('sucesso', `🤖 Bot reativado para o cliente: ${chatJid}`);
+    });
+});
+
+const PREFIXO_BOT = '🤖'; 
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+
 async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
     const partesAcumuladas = filasMensagens.get(chatJid) || [];
     
-    // Limpa a fila e os timers do Map
     filasMensagens.delete(chatJid);
     timersMensagens.delete(chatJid);
 
     if (partesAcumuladas.length === 0) return;
 
     notificarPainel('info', `📩 Processando bloco de mensagens acumuladas de: ${chatJid}`);
+
+    const dataHora = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
     try {
         const dadosExcel = carregarDadosCompletos();
@@ -50,12 +90,10 @@ async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
             REGRAS RÍGIDAS DE COMUNICAÇÃO:
             - NUNCA prometa prazos ou atendimento rápido. É PROIBIDO usar palavras como "imediatamente", "agora mesmo", "em instantes" ou "já já".
             - NUNCA dê conselhos médicos, diagnósticos ou análises de sentimentos.
-            - Se for o PRIMEIRO CONTATO, inicie apenas com uma saudação simples ("Olá, boa tarde!", "Bom dia!"), conforme o horario:${dataHora} e não conforme o cliente.
+            - Se for o PRIMEIRO CONTATO, inicie apenas com uma saudação simples ("Olá, boa tarde!", "Bom dia!"), conforme o horário: ${dataHora}.
             - Em áudios ou mensagens sobre remédios/sintomas/receitas, use uma resposta direta, sem expressar análise de sentimentos.
-            - Hora e data de hoje: ${dataHora}. Verifique o fechamento da farmácia na planilha. Qualquer cliente que perguntar algo fora do horário de
-             funcionamento responda educadamente que está fechado e reabriremos no dia seguinte.
+            - Hora e data de hoje: ${dataHora}. Verifique o fechamento da farmácia na planilha. Qualquer cliente que perguntar algo fora do horário de funcionamento responda educadamente que está fechado e reabriremos no dia seguinte.
             
-
             DADOS DA FARMÁCIA:
             ${dadosExcel.textoParaGemini}
 
@@ -79,7 +117,7 @@ async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
             ENDERECO_FRETE: [Endereço/Bairro + Taxa se houver, ou 'Não informado']
             MOTIVO_TRANSFERENCIA: [Ex: Áudio recebido / Cotação de receita / Solicitação de humano]
             ---FIM_FICHA---
-            `;
+        `;
 
         if (!chatsAtivos.has(chatJid)) {
             const chatSession = ai.chats.create({
@@ -94,7 +132,6 @@ async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
 
         const chatSession = chatsAtivos.get(chatJid);
 
-        // Envia o array com TODAS as mensagens acumuladas no período
         const response = await chatSession.sendMessage({
             message: partesAcumuladas
         });
@@ -130,7 +167,6 @@ async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
             }
 
             clientesModoHumano.add(chatJid);
-
             io.emit('novo_chamado_humano', fichaDados);
             notificarPainel('humano', `🚨 ATENDIMENTO TRANSFERIDO PARA O BALCÃO: ${chatJid}`);
         }
@@ -141,7 +177,7 @@ async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
         notificarPainel('sucesso', `✅ Resposta enviada para ${chatJid}`);
 
     } catch (err) {
-        console.error("❌ Erro:", err);
+        console.error("❌ Erro ao processar IA:", err);
         if (err.status === 429 || err.message?.includes('quota')) {
             notificarPainel('erro', '⚠️ COTA DO GEMINI EXCEDIDA!');
         }
@@ -151,234 +187,172 @@ async function processarFilaDoCliente(chatJid, sock, ultimaMsg, logger) {
     }
 }
 
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const app = express();
-const server = createServer(app);
-const io = new Server(server);
-
-const dataHora = new Date().toLocaleString('pt-BR', {
-
-  timeZone: 'America/Sao_Paulo'
-});
-
-app.use(express.static(join(__dirname, 'public')));
-
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-
-// CONFIGURAÇÃO DE AMBIENTE:
-// true  = Bot só responde você (Mensagens enviadas do seu próprio celular)
-// false = Bot responde apenas CLIENTES (Ignora mensagens que você enviar)
-const MODO_AUTO_TESTE = true; 
-
-
-
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-
-
-const chatsAtivos = new Map();
-const clientesModoHumano = new Set(); 
-
-let tentativasReconexao = 0;
-
-function notificarPainel(tipo, mensagem, detalhes = null) {
-    const hora = new Date().toLocaleTimeString('pt-BR');
-    console.log(`[${hora}] [${tipo.toUpperCase()}] ${mensagem}`);
-    
-    io.emit('novo_log', {
-        horario: hora,
-        tipo: tipo,
-        mensagem: mensagem,
-        detalhes: detalhes
-    });
-}
-
-io.on('connection', (socket) => {
-    notificarPainel('info', '🖥️ Painel da farmácia conectado.');
-
-    socket.on('liberar_bot', (chatJid) => {
-        clientesModoHumano.delete(chatJid);
-        chatsAtivos.delete(chatJid);
-        notificarPainel('sucesso', `🤖 Bot reativado para o cliente: ${chatJid}`);
-    });
-});
-
-const PREFIXO_BOT = '🤖'; 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-
 async function connectToWhatsApp() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
-    const logger = pino({ level: 'silent' });
-
-    const sock = makeWASocket({
-        auth: state,
-        logger: logger,
-        printQRInTerminal: true,
-    });
-
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('connection.update', async (update) => {
-        const { connection, lastDisconnect, qr } = update;
-
-///////////////////////////////////////////////////////////////////////////////////////////////
-        
-if (qr) {
-            console.log("\n==================================================");
-            console.log("📱 ESCANEE O QR CODE ABAIXO NO SEU WHATSAPP:");
-            console.log("==================================================\n");
-            
-            // Desenha o QR Code na tela preta de Logs
-            qrcodeTerminal.generate(qr, { small: true }, (qrcode) => {
-                console.log(qrcode);
-            });
-            
-            console.log("\n==================================================\n");
-        }
-
-        if (connection === 'close') {
-            const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
-            console.log('🔴 Conexão fechada devido ao erro:', lastDisconnect?.error, 'Reconectando:', shouldReconnect);
-            if (shouldReconnect) {
-                setTimeout(connectToWhatsApp, 5000);
-            }
-        } else if (connection === 'open') {
-            console.log('✅ Conectado ao WhatsApp com sucesso!');
-        }
-    });///////////////////////////////////////////////////////////////////////////////////////////
-    });
-
-sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-
-    for (const msg of messages) {
-        if (!msg.message) continue;
-
-        const chatJid = msg.key.remoteJid;
-        if (chatJid.endsWith('@g.us')) continue; // Ignora grupos
-
-        // 1. FILTRO DE AUTO-TESTE X PRODUÇÃO
-        if (MODO_AUTO_TESTE) {
-            if (!msg.key.fromMe) continue;
-        } else {
-            if (msg.key.fromMe) continue;
-        }
-
-        // 2. REGRA DO MODO HUMANO
-        if (clientesModoHumano.has(chatJid)) {
-            console.log(`⏸️ Bot pausado para ${chatJid} (Em atendimento humano).`);
-            continue;
-        }
-
-        const content = msg.message?.viewOnceMessage?.message ||
-                        msg.message?.ephemeralMessage?.message ||
-                        msg.message;
-
-        const textoMensagem = content?.conversation || 
-                              content?.extendedTextMessage?.text || 
-                              content?.imageMessage?.caption || 
-                              content?.documentMessage?.caption || "";
-
-        // Ignoira mensagens geradas pelo próprio bot
-        if (textoMensagem.startsWith(PREFIXO_BOT)) continue;
-
-        const ehImagem = !!content?.imageMessage;
-        const ehAudio = !!content?.audioMessage;
-        const ehDocumento = !!content?.documentMessage;
-        const ehLocalizacao = !!content?.locationMessage;
-
-        if (!textoMensagem.trim() && !ehImagem && !ehAudio && !ehDocumento && !ehLocalizacao) continue;
-
-        // Extrai/prepara o conteúdo da mensagem atual
-        let parteAtual = null;
-
-        if (ehLocalizacao) {
-            const latCliente = content.locationMessage.degreesLatitude;
-            const lonCliente = content.locationMessage.degreesLongitude;
-            const dadosExcel = carregarDadosCompletos();
-
-            const frete = await processarFreteLocalizacao(
-                latCliente, lonCliente, 
-                dadosExcel.configuracoes, dadosExcel.tabelaFreteKm
-            );
-
-            let infoFrete = `[SISTEMA DE FRETE AUTOMAÇÃO]: Localização enviada.\n- Distância: ${frete.distanciaKm} KM\n`;
-            infoFrete += frete.taxaEncontrada !== null 
-                ? `- Taxa: R$ ${frete.taxaEncontrada.toFixed(2)}`
-                : `- Distância excede tabela. Verificar no balcão.`;
-            
-            parteAtual = { text: infoFrete };
-
-        } else if (ehImagem || ehAudio || ehDocumento) {
-            const buffer = await downloadMediaMessage(
-                msg, 'buffer', {}, { logger: logger, reuploadRequest: sock.updateMediaMessage }
-            );
-
-            let mimeType = 'image/jpeg';
-            if (ehAudio) mimeType = 'audio/ogg; codecs=opus';
-            if (ehDocumento) mimeType = content.documentMessage.mimetype || 'application/pdf';
-
-            parteAtual = [
-                { inlineData: { data: buffer.toString('base64'), mimeType: mimeType } }
-            ];
-            if (textoMensagem.trim()) parteAtual.push({ text: textoMensagem.trim() });
-
-        } else if (textoMensagem.trim()) {
-            parteAtual = { text: textoMensagem.trim() };
-        }
-
-        // ACUMULA A PARTE NA FILA DO CLIENTE
-        if (!filasMensagens.has(chatJid)) {
-            filasMensagens.set(chatJid, []);
-        }
-
-        if (Array.isArray(parteAtual)) {
-            filasMensagens.get(chatJid).push(...parteAtual);
-        } else if (parteAtual) {
-            filasMensagens.get(chatJid).push(parteAtual);
-        }
-
-        // REINICIA O TIMER (DEBOUNCE)
-        if (timersMensagens.has(chatJid)) {
-            clearTimeout(timersMensagens.get(chatJid));
-        }
-
-        notificarPainel('info', `⏳ Aguardando cliente terminar de digitar (${chatJid})...`);
-
-        // Dispara o processamento apenas quando o tempo limite expirar sem novas mensagens
-        const timerId = setTimeout(() => {
-            processarFilaDoCliente(chatJid, sock, msg, logger);
-        }, TEMPO_ESPERA_DEBOUNCE);
-
-        timersMensagens.set(chatJid, timerId);
+    if (isConnecting) {
+        console.log('⚠️ Tentativa de conexão já em andamento, aguardando...');
+        return;
     }
-});
+    isConnecting = true;
+
+    try {
+        const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+        const logger = pino({ level: 'silent' });
+
+        const sock = makeWASocket({
+            auth: state,
+            logger: logger,
+            printQRInTerminal: true,
+        });
+
+        sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('connection.update', async (update) => {
+            const { connection, lastDisconnect, qr } = update;
+
+            if (qr) {
+                console.log("\n==================================================");
+                console.log("📱 ESCANEE O QR CODE ABAIXO NO SEU WHATSAPP:");
+                console.log("==================================================\n");
+                
+                qrcodeTerminal.generate(qr, { small: true }, (qrcode) => {
+                    console.log(qrcode);
+                });
+
+                try {
+                    const qrImageUrl = await QRCode.toDataURL(qr);
+                    io.emit('qr_code', qrImageUrl);
+                } catch (e) {}
+                
+                console.log("\n==================================================\n");
+            }
+
+            if (connection === 'close') {
+                isConnecting = false;
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+                
+                console.log(`🔴 Conexão fechada. Motivo: ${lastDisconnect?.error?.message || statusCode}. Reconectando em 10s...`);
+                
+                if (shouldReconnect) {
+                    setTimeout(() => {
+                        connectToWhatsApp();
+                    }, 10000);
+                }
+            } else if (connection === 'open') {
+                isConnecting = false;
+                console.log('✅ Conectado ao WhatsApp com sucesso!');
+                notificarPainel('sucesso', '✅ Conectado ao WhatsApp!');
+            }
+        });
+
+        sock.ev.on('messages.upsert', async ({ messages, type }) => {
+            if (type !== 'notify') return;
+
+            for (const msg of messages) {
+                if (!msg.message) continue;
+
+                const chatJid = msg.key.remoteJid;
+                if (chatJid.endsWith('@g.us')) continue; // Ignora grupos
+
+                if (MODO_AUTO_TESTE) {
+                    if (!msg.key.fromMe) continue;
+                } else {
+                    if (msg.key.fromMe) continue;
+                }
+
+                if (clientesModoHumano.has(chatJid)) {
+                    console.log(`⏸️ Bot pausado para ${chatJid} (Em atendimento humano).`);
+                    continue;
+                }
+
+                const content = msg.message?.viewOnceMessage?.message ||
+                                msg.message?.ephemeralMessage?.message ||
+                                msg.message;
+
+                const textoMensagem = content?.conversation || 
+                                      content?.extendedTextMessage?.text || 
+                                      content?.imageMessage?.caption || 
+                                      content?.documentMessage?.caption || "";
+
+                if (textoMensagem.startsWith(PREFIXO_BOT)) continue;
+
+                const ehImagem = !!content?.imageMessage;
+                const ehAudio = !!content?.audioMessage;
+                const ehDocumento = !!content?.documentMessage;
+                const ehLocalizacao = !!content?.locationMessage;
+
+                if (!textoMensagem.trim() && !ehImagem && !ehAudio && !ehDocumento && !ehLocalizacao) continue;
+
+                let parteAtual = null;
+
+                if (ehLocalizacao) {
+                    const latCliente = content.locationMessage.degreesLatitude;
+                    const lonCliente = content.locationMessage.degreesLongitude;
+                    const dadosExcel = carregarDadosCompletos();
+
+                    const frete = await processarFreteLocalizacao(
+                        latCliente, lonCliente, 
+                        dadosExcel.configuracoes, dadosExcel.tabelaFreteKm
+                    );
+
+                    let infoFrete = `[SISTEMA DE FRETE AUTOMAÇÃO]: Localização enviada.\n- Distância: ${frete.distanciaKm} KM\n`;
+                    infoFrete += frete.taxaEncontrada !== null 
+                        ? `- Taxa: R$ ${frete.taxaEncontrada.toFixed(2)}`
+                        : `- Distância excede tabela. Verificar no balcão.`;
+                    
+                    parteAtual = { text: infoFrete };
+
+                } else if (ehImagem || ehAudio || ehDocumento) {
+                    const buffer = await downloadMediaMessage(
+                        msg, 'buffer', {}, { logger: logger, reuploadRequest: sock.updateMediaMessage }
+                    );
+
+                    let mimeType = 'image/jpeg';
+                    if (ehAudio) mimeType = 'audio/ogg; codecs=opus';
+                    if (ehDocumento) mimeType = content.documentMessage.mimetype || 'application/pdf';
+
+                    parteAtual = [
+                        { inlineData: { data: buffer.toString('base64'), mimeType: mimeType } }
+                    ];
+                    if (textoMensagem.trim()) parteAtual.push({ text: textoMensagem.trim() });
+
+                } else if (textoMensagem.trim()) {
+                    parteAtual = { text: textoMensagem.trim() };
+                }
+
+                if (!filasMensagens.has(chatJid)) {
+                    filasMensagens.set(chatJid, []);
+                }
+
+                if (Array.isArray(parteAtual)) {
+                    filasMensagens.get(chatJid).push(...parteAtual);
+                } else if (parteAtual) {
+                    filasMensagens.get(chatJid).push(parteAtual);
+                }
+
+                if (timersMensagens.has(chatJid)) {
+                    clearTimeout(timersMensagens.get(chatJid));
+                }
+
+                notificarPainel('info', `⏳ Aguardando cliente terminar de digitar (${chatJid})...`);
+
+                const timerId = setTimeout(() => {
+                    processarFilaDoCliente(chatJid, sock, msg, logger);
+                }, TEMPO_ESPERA_DEBOUNCE);
+
+                timersMensagens.set(chatJid, timerId);
+            }
+        });
+
+    } catch (err) {
+        isConnecting = false;
+        console.error('❌ Erro crítico ao conectar no WhatsApp:', err);
+    }
 }
 
-server.listen(3000, () => {
-    const url = 'http://localhost:3000';
-    notificarPainel('sucesso', `🚀 Painel da Farmácia rodando em: ${url}`);
-    
-    // Comando para abrir o navegador de acordo com o sistema operacional
-   /* const startCommand = process.platform === 'win32' 
-        ? `start ${url}` 
-        : process.platform === 'darwin' 
-        ? `open ${url}` 
-        : `xdg-open ${url}`;
-    
-    exec(startCommand, (err) => {
-        if (err) {
-            console.error('Erro ao tentar abrir o navegador automaticamente:', err);
-        }
-    });
-    */
+// INICIALIZAÇÃO DO SERVIDOR (Porta compatível com o Render):
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+    notificarPainel('sucesso', `🚀 Painel da Farmácia rodando na porta: ${PORT}`);
     connectToWhatsApp();
 });
-
-
