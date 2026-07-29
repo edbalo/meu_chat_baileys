@@ -226,44 +226,32 @@ async function connectToWhatsApp() {
 
     sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
+
+///////////////////////////////////////////////////////////////////////////////////////////////
         
-        if (qr) {
-            notificarPainel('info', '📱 Gerando QR Code...');
-            qrcodeTerminal.generate(qr, { small: true });
-            try {
-                const qrImageUrl = await QRCode.toDataURL(qr);
-                io.emit('qr_code', qrImageUrl);
-            } catch (err) {
-                console.error('Erro no QR Code:', err);
-            }
+if (qr) {
+            console.log("\n==================================================");
+            console.log("📱 ESCANEE O QR CODE ABAIXO NO SEU WHATSAPP:");
+            console.log("==================================================\n");
+            
+            // Desenha o QR Code na tela preta de Logs
+            qrcodeTerminal.generate(qr, { small: true }, (qrcode) => {
+                console.log(qrcode);
+            });
+            
+            console.log("\n==================================================\n");
         }
 
         if (connection === 'close') {
-            const statusCode = lastDisconnect?.error?.output?.statusCode;
-            const deveReconectar = statusCode !== DisconnectReason.loggedOut;
-
-            if (deveReconectar) {
-                tentativasReconexao++;
-                const tempoEspera = Math.min(tentativasReconexao * 5000, 30000);
-
-                notificarPainel(
-                    'erro', 
-                    `🔴 Conexão fechada. Reconectando em ${tempoEspera / 1000}s... (Tentativa ${tentativasReconexao})`
-                );
-
-                setTimeout(() => {
-                    connectToWhatsApp();
-                }, tempoEspera);
-
-            } else {
-                notificarPainel('erro', '❌ Sessão encerrada/desconectada no celular. Escaneie o QR Code novamente.');
+            const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
+            console.log('🔴 Conexão fechada devido ao erro:', lastDisconnect?.error, 'Reconectando:', shouldReconnect);
+            if (shouldReconnect) {
+                setTimeout(connectToWhatsApp, 5000);
             }
-
         } else if (connection === 'open') {
-            tentativasReconexao = 0;
-            notificarPainel('sucesso', `✅ Conectado ao WhatsApp! (Modo Auto-Teste: ${MODO_AUTO_TESTE ? 'ATIVADO' : 'DESATIVADO'})`);
-            io.emit('qr_limpar');
+            console.log('✅ Conectado ao WhatsApp com sucesso!');
         }
+    });///////////////////////////////////////////////////////////////////////////////////////////
     });
 
 sock.ev.on('messages.upsert', async ({ messages, type }) => {
